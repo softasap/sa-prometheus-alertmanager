@@ -1,3 +1,0 @@
-[submodule "roles/sa-prometheus-alertmanager"]
-        path = roles/sa-prometheus-alertmanager
-        url = https://github.com/softasap/sa-prometheus-alertmanager.git

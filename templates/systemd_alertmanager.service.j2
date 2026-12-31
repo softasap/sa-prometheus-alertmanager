@@ -3,33 +3,29 @@
 
 [Unit]
 Description=Prometheus Alertmanager
-After=network.target
-Requires=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-EnvironmentFile={{prometheus_alertmanager_config_dir}}/prometheus_alertmanager_configuration
+EnvironmentFile={{ prometheus_alertmanager_config_dir }}/prometheus_alertmanager_configuration
 
-ExecStart={{prometheus_alertmanager_dir}}/alertmanager --storage.path=/opt/prometheus_alertmanager/data --config.file={{prometheus_alertmanager_config_dir}}/config.yml $OPTIONS
-User={{prometheus_alertmanager_user|default('prometheus')}}
-Group={{prometheus_alertmanager_group|default('prometheus')}}
+ExecStart={{ prometheus_alertmanager_dir }}/alertmanager --storage.path={{ prometheus_alertmanager_data_dir }} --config.file={{ prometheus_alertmanager_config_dir }}/config.yml $OPTIONS
+User={{ prometheus_alertmanager_user | default('prometheus') }}
+Group={{ prometheus_alertmanager_group | default('prometheus') }}
 
-{% if prometheus_alertmanager_config.startup|default({}) %}
-
-{% for key in prometheus_alertmanager_config.startup.env|default({}) %}
-Environment="{{key}}={{prometheus_alertmanager_config.startup.env[key]}}"
+{% if prometheus_alertmanager_config.startup | default({}) %}
+{% for key in prometheus_alertmanager_config.startup.env | default({}) %}
+Environment="{{ key }}={{ prometheus_alertmanager_config.startup.env[key] }}"
 {% endfor %}
-{% if prometheus_alertmanager_config.startup.execstop|default(False) %}
-ExecStop={{prometheus_alertmanager_config.startup.execstop}}
+{% if prometheus_alertmanager_config.startup.execstop | default(false) %}
+ExecStop={{ prometheus_alertmanager_config.startup.execstop }}
 {% endif %}
-
-{% if prometheus_alertmanager_config.startup.pidfile|default(False) %}
-PIDFile={{prometheus_alertmanager_config.startup.pidfile}}
+{% if prometheus_alertmanager_config.startup.pidfile | default(false) %}
+PIDFile={{ prometheus_alertmanager_config.startup.pidfile }}
 {% endif %}
-
-{% for line in prometheus_alertmanager_config.startup.extralines|default([]) %}
-{{ line|default('') }}
+{% for line in prometheus_alertmanager_config.startup.extralines | default([]) %}
+{{ line | default('') }}
 {% endfor %}
-
 {% endif %}
 
 Restart=always

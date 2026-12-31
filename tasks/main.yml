@@ -1,4 +1,5 @@
 ---
 # tasks file for sa-prometheus-alertmanager
 
-  - include: tasks_prometheus_alertmanager.yml
+- name: Apply prometheus alertmanager
+  ansible.builtin.include_tasks: tasks_prometheus_alertmanager.yml

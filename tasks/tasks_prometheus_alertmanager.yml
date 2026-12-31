@@ -1,162 +1,180 @@
 ---
+# Prometheus Alertmanager: upstream release tarball for every family (legacy
+# shape — rocky9 has no alertmanager package in AppStream and distro packages
+# trail upstream far behind, so the tarball path is kept and only the version
+# pin is refreshed).
 
-  - name: Prometheus alert manager | create group
-    group:
-      name: "{{ prometheus_alertmanager_group }}"
-      state: present
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | create group
+  ansible.builtin.group:
+    name: "{{ prometheus_alertmanager_group }}"
+    state: present
+  become: true
 
-  - name: Prometheus alert manager | create user
-    user:
-      name: "{{ prometheus_alertmanager_user }}"
-      group: "{{ prometheus_alertmanager_group }}"
-      createhome: no
-      shell: /sbin/nologin
-      comment: "Prometheus User"
-      state: present
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | create user
+  ansible.builtin.user:
+    name: "{{ prometheus_alertmanager_user }}"
+    group: "{{ prometheus_alertmanager_group }}"
+    createhome: false
+    shell: /sbin/nologin
+    comment: "Prometheus User"
+    state: present
+  become: true
 
-  - name: Prometheus alert manager | Ensure service folder
-    file:
-      path: "{{ prometheus_alertmanager_base_dir }}"
-      state: "directory"
-      owner: "{{ prometheus_alertmanager_user }}"
-      group: "{{ prometheus_alertmanager_group }}"
-      mode: "u=rwx,g=rwx,o="
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | ensure service folder
+  ansible.builtin.file:
+    path: "{{ prometheus_alertmanager_base_dir }}"
+    state: directory
+    owner: "{{ prometheus_alertmanager_user }}"
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rwx,g=rwx,o="
+  become: true
 
-  - name: Prometheus alert manager | Ensure config folder
-    file:
-      path: "{{ prometheus_alertmanager_config_dir }}"
-      state: "directory"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group }}"
-      mode: "u=rwx,g=rwx,o="
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | ensure data folder
+  ansible.builtin.file:
+    path: "{{ prometheus_alertmanager_data_dir }}"
+    state: directory
+    owner: "{{ prometheus_alertmanager_user }}"
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rwx,g=rwx,o="
+  become: true
 
-  - name: Prometheus alert manager | Ensure config templates folder
-    file:
-      path: "{{ prometheus_alertmanager_config_dir }}/template"
-      state: "directory"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group }}"
-      mode: "u=rw,g=rw,o="
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | ensure config folder
+  ansible.builtin.file:
+    path: "{{ prometheus_alertmanager_config_dir }}"
+    state: directory
+    owner: root
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rwx,g=rwx,o="
+  become: true
 
-  - name: Prometheus alert manager | Download distribution
-    get_url:
-      url: "{{ prometheus_alertmanager_dist_url }}"
-      dest: "{{ prometheus_alertmanager_dist_location }}"
-    become: yes
-    become_user: "{{ prometheus_alertmanager_user }}"
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | ensure config templates folder
+  # x bit is mandatory on directories: without it the prometheus user cannot
+  # traverse to notifications.tmpl and alertmanager crash-loops on startup
+  ansible.builtin.file:
+    path: "{{ prometheus_alertmanager_config_dir }}/template"
+    state: directory
+    owner: root
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rwx,g=rwx,o="
+  become: true
 
-  - name: Prometheus alert manager | unpack distribution
-    unarchive:
-      src: "{{ prometheus_alertmanager_dist_location }}"
-      dest: "{{ prometheus_alertmanager_base_dir }}"
-      remote_src: yes
-      mode: "u=rw,g=rw,o="
-    become: yes
-    become_user: "{{ prometheus_alertmanager_user }}"
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | download distribution
+  ansible.builtin.get_url:
+    url: "{{ prometheus_alertmanager_dist_url }}"
+    dest: "{{ prometheus_alertmanager_dist_location }}"
+    checksum: "{{ prometheus_alertmanager_checksum }}"
+    owner: "{{ prometheus_alertmanager_user }}"
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "0644"
+  become: true
 
-  - name: Prometheus alert manager | link distrution
-    file:
-      src: "{{ prometheus_alertmanager_base_dir }}/alertmanager-{{ prometheus_alertmanager_version }}.linux-amd64/"
-      dest: "{{ prometheus_alertmanager_base_dir }}/alertmanager"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group }}"
-      state: link
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | unpack distribution
+  # command tar (not unarchive): busybox tar on alpine, idempotent via
+  # creates: (path carries the version, so a version bump re-extracts and
+  # the restart handler fires).
+  ansible.builtin.command:
+    cmd: "tar -xzf alertmanager-{{ prometheus_alertmanager_version }}.linux-amd64.tar.gz"
+    chdir: "{{ prometheus_alertmanager_base_dir }}"
+    creates: "{{ prometheus_alertmanager_base_dir }}/alertmanager-{{ prometheus_alertmanager_version }}.linux-amd64/alertmanager"
+  become: true
+  notify: Restart prometheus alertmanager
+  # noqa: command-instead-of-module
 
-  - name: Prometheus alert manager | Configuring settings file for alert manager (py2)
-    template:
-      src: "{{ role_dir }}/templates/alertmanager_configuration-py2.j2"
-      dest: "{{ prometheus_alertmanager_config_dir }}/prometheus_alertmanager_configuration"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group | default(prometheus_group) }}"
-      mode: "u=rw,g=r,o="
-    when: ansible_python_version is version_compare('3','<')
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | link distribution
+  ansible.builtin.file:
+    src: "{{ prometheus_alertmanager_base_dir }}/alertmanager-{{ prometheus_alertmanager_version }}.linux-amd64"
+    dest: "{{ prometheus_alertmanager_dir }}"
+    owner: root
+    group: "{{ prometheus_alertmanager_group }}"
+    state: link
+  become: true
+  notify: Restart prometheus alertmanager
 
-  - name: Prometheus alert manager | Configuring settings file for alert manager (py3)
-    template:
-      src: "{{ role_dir }}/templates/alertmanager_configuration-py3.j2"
-      dest: "{{ prometheus_alertmanager_config_dir }}/prometheus_alertmanager_configuration"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group | default(prometheus_group) }}"
-      mode: "u=rw,g=r,o="
-    when: ansible_python_version is version_compare('3','>=')
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | configure service options file
+  # EnvironmentFile consumed by the systemd unit ($OPTIONS). py2/py3 split
+  # from the legacy role is gone — ansible targets python3 only.
+  ansible.builtin.template:
+    src: alertmanager_configuration.j2
+    dest: "{{ prometheus_alertmanager_config_dir }}/prometheus_alertmanager_configuration"
+    owner: root
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rw,g=r,o="
+  become: true
+  notify: Restart prometheus alertmanager
 
+- name: Prometheus Alertmanager | configure alertmanager config.yml
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ prometheus_alertmanager_config_dir }}/config.yml"
+    owner: root
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rw,g=r,o="
+    backup: true
+  become: true
+  notify: Restart prometheus alertmanager
 
-  - name: Prometheus alert manager | Configuring alert manager config.yml
-    copy:
-      src: "{{ role_dir }}/templates/config.yml"
-      dest: "{{ prometheus_alertmanager_config_dir }}/config.yml"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group }}"
-      mode: "u=rw,g=r,o="
-      backup: yes
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | configure notification template
+  # copy (not template): the file is alertmanager's own Go template syntax,
+  # it must never pass through Jinja
+  ansible.builtin.copy:
+    src: "{{ role_dir }}/templates/template/notifications.tmpl"
+    dest: "{{ prometheus_alertmanager_config_dir }}/template/notifications.tmpl"
+    owner: root
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "u=rw,g=r,o="
+    backup: true
+  become: true
+  notify: Restart prometheus alertmanager
 
-  - name: Prometheus alert manager | Configuring alert manager improved template
-    copy:
-      src: "{{ role_dir }}/templates/template/notifications.tmpl"
-      dest: "{{ prometheus_alertmanager_config_dir }}/template/notifications.tmpl"
-      owner: "root"
-      group: "{{ prometheus_alertmanager_group }}"
-      mode: "u=rw,g=r,o="
-      backup: yes
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | validate config with amtool
+  # Validation gate BEFORE any restart: handlers flush at end of play, so a
+  # bad config fails the play here and never kills a working service
+  # (rsyslog-lane validation-order lesson).
+  ansible.builtin.command:
+    cmd: "{{ prometheus_alertmanager_dir }}/amtool check-config {{ prometheus_alertmanager_config_dir }}/config.yml"
+  changed_when: false
+  become: true
 
-  - name: Prometheus | Template upgrade script
-    template:
-       src: "{{ role_dir }}/templates/upgrade.sh.j2"
-       dest: "{{ prometheus_alertmanager_base_dir }}/upgrade.sh"
-       owner: root
-       group: root
-       mode: "u=rwx,g=rx"
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | configure systemd unit
+  ansible.builtin.template:
+    src: systemd_alertmanager.service.j2
+    dest: /etc/systemd/system/prometheus-alertmanager.service
+    mode: "0644"
+  become: true
+  when: ansible_service_mgr == 'systemd'
+  notify: Restart prometheus alertmanager
 
-  - name: Prometheus alert manager | Configuring systemd file for alert manager
-    template:
-      src: "{{ role_dir }}/templates/systemd_alertmanager.service.j2"
-      dest: /etc/systemd/system/prometheus-alertmanager.service
-      mode: 0644
-    when: docker_test is not defined
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | create log dir (openrc)
+  ansible.builtin.file:
+    path: /var/log/prometheus-alertmanager
+    state: directory
+    owner: "{{ prometheus_alertmanager_user }}"
+    group: "{{ prometheus_alertmanager_group }}"
+    mode: "0750"
+  become: true
+  when: ansible_service_mgr == 'openrc'
 
-  - name: Prometheus alert manager  | Configuring startup for alert manager
-    service: name="prometheus-alertmanager" state="started" enabled="yes"
-    when: docker_test is not defined
-    become: yes
-    tags:
-      - prometheus
+- name: Prometheus Alertmanager | configure openrc service
+  ansible.builtin.template:
+    src: alertmanager.openrc.j2
+    dest: /etc/init.d/prometheus-alertmanager
+    mode: "0755"
+  become: true
+  when: ansible_service_mgr == 'openrc'
+  notify: Restart prometheus alertmanager
+
+- name: Prometheus Alertmanager | template upgrade script
+  ansible.builtin.template:
+    src: upgrade.sh.j2
+    dest: "{{ prometheus_alertmanager_base_dir }}/upgrade.sh"
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx"
+  become: true
+
+- name: Prometheus Alertmanager | start the service
+  ansible.builtin.service:
+    name: prometheus-alertmanager
+    state: started
+    enabled: true
+  become: true

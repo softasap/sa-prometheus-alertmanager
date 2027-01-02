@@ -1,18 +1,31 @@
 ---
 # defaults file for sa-prometheus-alertmanager
 
-role_dir: "{{role_path}}"
+role_dir: "{{ role_path }}"
 
-prometheus_user:   prometheus
-prometheus_group:  prometheus
+prometheus_user: prometheus
+prometheus_group: prometheus
 
-prometheus_alertmanager_user:   prometheus
-prometheus_alertmanager_group:  prometheus
+prometheus_alertmanager_user: prometheus
+prometheus_alertmanager_group: prometheus
 
 prometheus_alertmanager_base_dir: /opt/prometheus_alertmanager
 prometheus_alertmanager_dir: "{{ prometheus_alertmanager_base_dir }}/alertmanager"
+prometheus_alertmanager_data_dir: "{{ prometheus_alertmanager_base_dir }}/data"
 prometheus_alertmanager_config_dir: /etc/prometheus_alertmanager
-prometheus_alertmanager_version: "0.21.0"
+
+# Version policy (AGENTS.md 2i): role downloads the upstream release tarball
+# for every family, so the pin tracks the upstream recommended release.
+# Bumped 0.21.0 (legacy, stale since 2020) -> 0.35.1 (upstream latest, 2026-11-24).
+prometheus_alertmanager_version: "0.35.1"
+
+# sha256 of alertmanager-<version>.linux-amd64.tar.gz, from the release's
+# published sha256sums.txt — update it together with the version above.
+prometheus_alertmanager_checksum: "sha256:626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069"
+
+# Route group_wait baked into the deployed config.yml — observable in the
+# deployed file and used by the molecule verify config-templating assert.
+prometheus_alertmanager_group_wait: 30s
 
 prometheus_alertmanager_config: {
   options: {}

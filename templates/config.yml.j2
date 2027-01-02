@@ -1,0 +1,76 @@
+global:
+  resolve_timeout: 5m
+  # The smarthost and SMTP sender used for mail notifications.
+  smtp_smarthost: 'smtp.gmail.com:587'
+  smtp_from: 'some@gmail.com'
+  smtp_auth_username: 'some@gmail.com'
+  smtp_auth_password: 'somepassword'
+
+# The root route on which each incoming alert enters.
+route:
+  # The labels by which incoming alerts are grouped together.
+  group_by: ['alertname', 'cluster', 'service']
+
+  # When a new group of alerts is created by an incoming alert, wait at
+  # least 'group_wait' to send the initial notification.
+  group_wait: {{ prometheus_alertmanager_group_wait }}
+
+  # When the first notification was sent, wait 'group_interval' to send a
+  # batch of new alerts that started firing for that group.
+  group_interval: 5m
+
+  # If an alert has successfully been sent, wait 'repeat_interval' to
+  # resend them.
+  repeat_interval: 3h
+
+  # A default receiver
+  receiver: slack-channel
+
+  # The child route trees. Match syntax is the current `matchers` form —
+  # the legacy `match`/`match_re` keys were removed upstream in 0.27.
+  routes:
+    - matchers:
+        - service=~"^(foo1|foo2|baz)$"
+      receiver: slack-channel
+      routes:
+        - matchers:
+            - severity="critical"
+          receiver: slack-channel
+    - matchers:
+        - service="database"
+      receiver: slack-channel
+      group_by: ['alertname', 'cluster', 'database']
+
+# Inhibition rules allow to mute a set of alerts given that another alert is
+# firing. We use this to mute any warning-level notifications if the same
+# alert is already critical.
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: ['alertname', 'cluster', 'service']
+
+receivers:
+  - name: slack-channel
+    email_configs:
+      - to: someemail@gmail.com
+    slack_configs:
+      # Go template expressions below are alertmanager's own — keep Jinja out
+      {% raw %}
+      - channel: '#notifications'
+        send_resolved: true
+        api_url: https://hooks.slack.com/services/HIHI/HAHA
+        icon_url: https://avatars3.githubusercontent.com/u/4029521
+        title: '{{ template "custom_title" . }}'
+        title_link: '{{ template "slack.default.titlelink" . }}'
+        pretext: '{{ .CommonAnnotations.summary }}'
+        text: '{{ template "custom_slack_message" . }}'
+        username: '{{ template "slack.default.username" . }}'
+        color: '{{ if eq .Status "firing" }}danger{{ else }}good{{ end }}'
+        fallback: '{{ template "slack.default.fallback" . }}'
+        icon_emoji: '{{ template "slack.default.iconemoji" . }}'
+      {% endraw %}
+
+templates:
+  - '{{ prometheus_alertmanager_config_dir }}/template/*.tmpl'

@@ -1,0 +1,179 @@
+---
+# Ansible verifier for the docker scenario. Same acceptance as the default
+# scenario minus the openrc branch (containers are Ubuntu with real systemd
+# via the safe cgroup-v2 recipe, so systemd asserts stay).
+# The GOLD alert round-trip works in containers: alertmanager is pure
+# userspace — POST/GET /api/v2/alerts on 127.0.0.1:9093 inside the container.
+- name: Verify sa-prometheus-alertmanager (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    prometheus_alertmanager_version: "{{ hostvars[inventory_hostname].prometheus_alertmanager_version | default('0.35.1') }}"
+    prometheus_alertmanager_base_dir: "{{ hostvars[inventory_hostname].prometheus_alertmanager_base_dir | default('/opt/prometheus_alertmanager') }}"
+    prometheus_alertmanager_dir: "{{ hostvars[inventory_hostname].prometheus_alertmanager_dir | default(prometheus_alertmanager_base_dir ~ '/alertmanager') }}"
+    prometheus_alertmanager_config_dir: "{{ hostvars[inventory_hostname].prometheus_alertmanager_config_dir | default('/etc/prometheus_alertmanager') }}"
+    prometheus_alertmanager_group_wait: "{{ hostvars[inventory_hostname].prometheus_alertmanager_group_wait | default('30s') }}"
+    gold_alert_name: "molecule_gold_{{ inventory_hostname }}_{{ ansible_date_time.epoch }}"
+  tasks:
+    - name: Verify | Assert alertmanager binary is present
+      ansible.builtin.stat:
+        path: "{{ prometheus_alertmanager_dir }}/alertmanager"
+      register: alertmanager_binary
+
+    - name: Verify | Assert binary exists
+      ansible.builtin.assert:
+        that:
+          - alertmanager_binary.stat.exists
+          - alertmanager_binary.stat.executable
+        fail_msg: "{{ prometheus_alertmanager_dir }}/alertmanager not found or not executable"
+        success_msg: "alertmanager binary present at {{ alertmanager_binary.stat.path }}"
+
+    - name: Verify | Report installed alertmanager version
+      ansible.builtin.command: "{{ prometheus_alertmanager_dir }}/alertmanager --version"
+      changed_when: false
+      register: alertmanager_version_out
+
+    - name: Verify | Assert installed version matches pinned {{ prometheus_alertmanager_version }}
+      ansible.builtin.assert:
+        that:
+          - "prometheus_alertmanager_version in alertmanager_version_out.stdout"
+        fail_msg: "installed alertmanager is not {{ prometheus_alertmanager_version }}: {{ alertmanager_version_out.stdout_lines | first }}"
+        success_msg: "alertmanager --version reports {{ prometheus_alertmanager_version }} (installed)"
+
+    - name: Verify | Report installed amtool version
+      ansible.builtin.command: "{{ prometheus_alertmanager_dir }}/amtool --version"
+      changed_when: false
+      register: amtool_version_out
+
+    - name: Verify | Assert amtool reports pinned {{ prometheus_alertmanager_version }}
+      ansible.builtin.assert:
+        that:
+          - "prometheus_alertmanager_version in amtool_version_out.stdout"
+        fail_msg: "installed amtool is not {{ prometheus_alertmanager_version }}: {{ amtool_version_out.stdout }}"
+        success_msg: "amtool --version reports {{ prometheus_alertmanager_version }} (installed)"
+
+    - name: Verify | Assert service is active (systemd)
+      ansible.builtin.command: systemctl is-active prometheus-alertmanager
+      changed_when: false
+      register: alertmanager_active
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service is enabled (systemd)
+      ansible.builtin.command: systemctl is-enabled prometheus-alertmanager
+      changed_when: false
+      register: alertmanager_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert alertmanager running and enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - alertmanager_active.stdout | trim == 'active'
+          - alertmanager_enabled.stdout | trim == 'enabled'
+        fail_msg: "prometheus-alertmanager service is not running/enabled ({{ alertmanager_active.stdout | trim }}/{{ alertmanager_enabled.stdout | trim }})"
+        success_msg: "prometheus-alertmanager systemd service is running and enabled"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Validate deployed config with amtool check-config
+      ansible.builtin.command: "{{ prometheus_alertmanager_dir }}/amtool check-config {{ prometheus_alertmanager_config_dir }}/config.yml"
+      changed_when: false
+      register: amtool_check_out
+
+    - name: Verify | Assert amtool check-config exits 0
+      ansible.builtin.assert:
+        that:
+          - amtool_check_out.rc == 0
+        fail_msg: "amtool check-config failed on deployed config: {{ amtool_check_out.stdout }}"
+        success_msg: "amtool check-config SUCCESS on deployed {{ prometheus_alertmanager_config_dir }}/config.yml"
+
+    - name: Verify | Collect TCP listeners
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: alertmanager_listeners
+
+    - name: Verify | Assert listener bound on 9093
+      ansible.builtin.assert:
+        # \s guard stops 9093 matching 90930
+        that:
+          - alertmanager_listeners.stdout is search(':' ~ '9093' ~ '\s')
+        fail_msg: "no listener bound on 9093"
+        success_msg: "alertmanager listener bound on 9093"
+
+    - name: Verify | GOLD | Fetch /api/v2/status (bounded readiness retries)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9093/api/v2/status"
+        return_content: true
+        timeout: 15
+      register: gold_status
+      until: gold_status.status == 200
+      retries: 12
+      delay: 5
+
+    - name: Verify | GOLD | Assert /api/v2/status is sane
+      ansible.builtin.assert:
+        that:
+          - gold_status.status == 200
+          - gold_status.json.versionInfo.version is defined
+          - gold_status.json.versionInfo.version == prometheus_alertmanager_version
+        fail_msg: "GOLD status failed: {{ gold_status.json | default(gold_status) }}"
+        success_msg: "GOLD: /api/v2/status ok — versionInfo.version={{ gold_status.json.versionInfo.version }}, deployed config loaded ({{ gold_status.json.config.original | length }} bytes)"
+
+    - name: Verify | GOLD | POST uniquely-labeled alert to v2 API
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9093/api/v2/alerts"
+        method: POST
+        body_format: json
+        body:
+          - labels:
+              alertname: "{{ gold_alert_name }}"
+              service: molecule
+              severity: warning
+              instance: "{{ inventory_hostname }}.molecule.test"
+            annotations:
+              summary: "molecule gold round-trip alert"
+            generatorURL: "http://molecule.local/gold"
+        status_code: 200
+        timeout: 15
+      register: gold_post
+      until: gold_post.status == 200
+      retries: 12
+      delay: 5
+
+    - name: Verify | GOLD | GET alerts back from v2 API
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9093/api/v2/alerts"
+        return_content: true
+        timeout: 15
+      register: gold_get
+      until:
+        - gold_get.status == 200
+        - gold_get.json | selectattr('labels.alertname', '==', gold_alert_name) | list | length > 0
+      retries: 6
+      delay: 5
+
+    - name: Verify | GOLD | Assert alert with the exact posted label is present
+      vars:
+        gold_found: "{{ gold_get.json | selectattr('labels.alertname', '==', gold_alert_name) | list }}"
+      ansible.builtin.assert:
+        that:
+          - gold_post.status == 200
+          - gold_get.status == 200
+          - gold_found | length > 0
+          - gold_found[0].labels.alertname == gold_alert_name
+          - gold_found[0].status.state is defined
+        fail_msg: "GOLD round-trip failed: posted {{ gold_alert_name }}, got {{ gold_get.json | default(gold_get) }}"
+        success_msg: "GOLD: POST/GET /api/v2/alerts round-trip ok — alert {{ gold_alert_name }} present (state={{ gold_found[0].status.state }}), alert pipeline working"
+
+    - name: Verify | Fetch deployed config for templating assert
+      ansible.builtin.slurp:
+        src: "{{ prometheus_alertmanager_config_dir }}/config.yml"
+      register: alertmanager_config_slurp
+
+    - name: Verify | Assert role default group_wait observable in deployed config
+      ansible.builtin.assert:
+        that:
+          - "'group_wait: ' ~ prometheus_alertmanager_group_wait in (alertmanager_config_slurp.content | b64decode)"
+        fail_msg: "group_wait: {{ prometheus_alertmanager_group_wait }} not present in deployed config.yml"
+        success_msg: "role default group_wait ({{ prometheus_alertmanager_group_wait }}) observable in deployed {{ prometheus_alertmanager_config_dir }}/config.yml"
